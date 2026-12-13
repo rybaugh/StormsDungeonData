@@ -93,6 +93,28 @@ test("a 60s kick doesn't bury Balance under a kick-heavy DPS", function()
         string.format("Boomie %.3f vs Fury %.3f", r.Boomie.score, r.Fury.score))
 end)
 
+test("Rogue dispels (Cloak self-cleanses, Shiv) add nothing to the score", function()
+    for _, spec in ipairs({259, 260, 261}) do
+        local g = NormGroup()
+        local p = Find(g, "Fury")
+        p.specID, p.class = spec, "ROGUE"
+        p.dispels = 0
+        local without = Ranking(g).Fury.score
+        p.dispels = 25
+        local with = Ranking(g).Fury.score
+        assert(math.abs(with - without) < 1e-9, string.format("spec %d: %.4f vs %.4f", spec, with, without))
+    end
+end)
+
+test("a Subtlety Rogue topping damage and kicks with no dispels takes MVP", function()
+    local g = NormGroup()
+    local p = Find(g, "Fury")
+    p.name, p.specID, p.class = "Sub", 261, "ROGUE"
+    -- Top damage and kicks in the group, nothing to dispel. Placed 3rd when Rogues had a dispel weight.
+    p.damage, p.interrupts, p.dispels = 28, 30, 0
+    assert(Scoreboard:ComputeMVPName({players = g}) == "Sub")
+end)
+
 test("each death costs 8% of the score", function()
     local before = Ranking(NormGroup()).Fury.score
     local g = NormGroup()

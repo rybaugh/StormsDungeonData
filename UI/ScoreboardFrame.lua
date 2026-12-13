@@ -14,6 +14,9 @@ MPT.Scoreboard = Scoreboard
 -- role's priority for that stat divided by the spec's average share of it in top runs, so a player
 -- matching their spec's top-log profile scores ~1.0. Weights are used as-is (no normalization).
 -- A stat the spec averages under 3% of (kicks, dispels) gets 0. Tank rows include a 0.942 factor.
+-- Rogues get 0 for dispels too: their only "dispels" are Cloak of Shadows self-cleanses and Shiv
+-- enrage removals, which the meter can't tell apart from party dispels. Their other three weights are
+-- scaled by 1 / (1 - 0.0503), the DPS dispel priority, so a Rogue at their norm still scores ~1.0.
 -- Every row also carries a per-spec factor (0.96-1.07) that evens out MVP rates across specs.
 -- Keep 3 decimals: a 1% change in one spec's scores moves its MVP rate by up to 10 points.
 -- specID reference: https://warcraft.wiki.gg/wiki/SpecializationID
@@ -56,9 +59,9 @@ local SPEC_MVP_WEIGHTS = {
     [257]  = { 1.495, 1.400, 0.000, 0.314 }, -- Holy (healer)
     [258]  = { 2.990, 0.397, 1.659, 0.459 }, -- Shadow (dps)
     -- Rogue
-    [259]  = { 2.630, 0.744, 0.897, 0.813 }, -- Assassination (dps)
+    [259]  = { 2.769, 0.783, 0.945, 0.000 }, -- Assassination (dps)
     [260]  = { 2.945, 0.927, 0.806, 0.000 }, -- Outlaw (dps)
-    [261]  = { 2.439, 0.699, 0.879, 0.798 }, -- Subtlety (dps)
+    [261]  = { 2.568, 0.736, 0.926, 0.000 }, -- Subtlety (dps)
     -- Shaman
     [262]  = { 2.813, 1.467, 0.519, 0.234 }, -- Elemental (dps)
     [263]  = { 2.794, 1.509, 0.573, 0.271 }, -- Enhancement (dps)
@@ -84,7 +87,7 @@ local CLASS_MVP_WEIGHTS = {
     MONK         = { TANK = { 3.065, 0.232, 1.640, 0.759 }, HEALER = { 1.419, 1.265, 0.000, 0.290 }, DAMAGER = { 2.657, 1.199, 0.918, 0.388 } },
     PALADIN      = { TANK = { 2.913, 0.330, 0.723, 0.781 }, HEALER = { 1.446, 1.468, 0.000, 0.297 }, DAMAGER = { 2.650, 0.747, 0.792, 0.426 } },
     PRIEST       = { TANK = nil, HEALER = { 1.493, 1.374, 0.000, 0.319 }, DAMAGER = { 2.990, 0.397, 1.659, 0.459 } },
-    ROGUE        = { TANK = nil, HEALER = nil, DAMAGER = { 2.671, 0.790, 0.861, 0.537 } },
+    ROGUE        = { TANK = nil, HEALER = nil, DAMAGER = { 2.761, 0.815, 0.892, 0.000 } },
     SHAMAN       = { TANK = nil, HEALER = { 1.414, 1.433, 0.523, 0.271 }, DAMAGER = { 2.804, 1.488, 0.546, 0.253 } },
     WARLOCK      = { TANK = nil, HEALER = nil, DAMAGER = { 2.624, 0.495, 1.126, 0.802 } },
     WARRIOR      = { TANK = { 3.184, 0.440, 1.369, 0.000 }, HEALER = nil, DAMAGER = { 2.929, 0.689, 0.640, 0.000 } },
@@ -94,7 +97,7 @@ local CLASS_MVP_WEIGHTS = {
 local ROLE_MVP_WEIGHTS = {
     HEALER  = { 1.404, 1.375, 0.075, 0.286 },
     TANK    = { 3.020, 0.311, 1.276, 0.343 },
-    DAMAGER = { 2.789, 0.839, 0.972, 0.373 },
+    DAMAGER = { 2.799, 0.842, 0.975, 0.313 },
 }
 
 local function GetMVPWeights(role, specID, class)
