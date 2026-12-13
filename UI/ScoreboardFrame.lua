@@ -120,6 +120,21 @@ local function GetMVPWeights(role, specID, class)
     return w[1], w[2], w[3], w[4]
 end
 
+-- What one death costs. The meter can't say whose fault a death was, so avoidable damage stands in:
+-- a player who took no more than an even share (1/5) of the group's avoidable damage most likely died
+-- to something they couldn't dodge (a tank dying, unavoidable damage, a death skip) and loses 3%.
+-- The cost climbs to 8% at double an even share, where the death most likely came from standing in
+-- things. With no avoidable data (older runs, restricted meter) every death costs 3%.
+local DEATH_PENALTY_MIN = 0.03
+local DEATH_PENALTY_MAX = 0.08
+local EVEN_AVOIDABLE_SHARE = 0.20
+
+local function DeathPenalty(avoidableShare)
+    local over = ((avoidableShare or 0) - EVEN_AVOIDABLE_SHARE) / EVEN_AVOIDABLE_SHARE
+    over = math.max(0, math.min(1, over))
+    return DEATH_PENALTY_MIN + (DEATH_PENALTY_MAX - DEATH_PENALTY_MIN) * over
+end
+
 local function MVPScoreBalancedRoles(role, dmgShare, healShare, intShare, deaths, avoidableShare, specID, class, dispelShare)
     local d, h, i, ds = dmgShare or 0, healShare or 0, intShare or 0, dispelShare or 0
     deaths = deaths or 0
@@ -130,9 +145,10 @@ local function MVPScoreBalancedRoles(role, dmgShare, healShare, intShare, deaths
     local wDmg, wHeal, wInt, wDisp = GetMVPWeights(role, specID, class)
     local baseScore = (wDmg * d) + (wHeal * h) + (wInt * i) + (wDisp * ds)
 
-    -- Penalties: each death reduces score by 8%, avoidable damage scales score down proportionally
+    -- Penalties: avoidable damage scales the score down proportionally, and each death costs 3-8%
+    -- depending on how much avoidable damage the player took (see DeathPenalty).
     local avoidableMultiplier = math.max(0.70, 1 - (avoidableShare * 0.25))
-    local deathMultiplier = (1 - 0.08) ^ deaths
+    local deathMultiplier = (1 - DeathPenalty(avoidableShare)) ^ deaths
     return math.max(0, baseScore * avoidableMultiplier * deathMultiplier)
 end
 
