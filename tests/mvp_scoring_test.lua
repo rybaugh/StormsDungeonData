@@ -115,12 +115,44 @@ test("a Subtlety Rogue topping damage and kicks with no dispels takes MVP", func
     assert(Scoreboard:ComputeMVPName({players = g}) == "Sub")
 end)
 
-test("each death costs 8% of the score", function()
-    local before = Ranking(NormGroup()).Fury.score
+-- Fury's score with `deaths` deaths over its score with none, when Fury took `share` of the
+-- group's avoidable damage (the rest split evenly over the other four).
+local function DeathRatio(deaths, share)
+    local function Score(d)
+        local g = NormGroup()
+        for _, p in ipairs(g) do p.avoidableDamageTaken = (1 - share) / 4 * 1000 end
+        local fury = Find(g, "Fury")
+        fury.avoidableDamageTaken = share * 1000
+        fury.deaths = d
+        return Ranking(g).Fury.score
+    end
+    return Score(deaths) / Score(0)
+end
+
+test("a death with little avoidable damage costs 3%", function()
+    for _, share in ipairs({0, 0.1, 0.2}) do
+        local r = DeathRatio(1, share)
+        assert(math.abs(r - 0.97) < 1e-9, string.format("share %.2f: ratio %.6f", share, r))
+    end
+end)
+
+test("a death with double an even share of avoidable damage costs 8%", function()
+    for _, share in ipairs({0.4, 0.7}) do
+        local r = DeathRatio(2, share)
+        assert(math.abs(r - 0.92 ^ 2) < 1e-9, string.format("share %.2f: ratio %.6f", share, r))
+    end
+end)
+
+test("the death cost climbs evenly between an even and a double share", function()
+    local r = DeathRatio(1, 0.3)
+    assert(math.abs(r - 0.945) < 1e-9, string.format("ratio %.6f", r))
+end)
+
+test("one clean death doesn't cost a clear winner MVP", function()
     local g = NormGroup()
-    Find(g, "Fury").deaths = 2
-    local after = Ranking(g).Fury.score
-    assert(math.abs(after / before - 0.92 ^ 2) < 1e-9, string.format("ratio %.6f", after / before))
+    local fury = Find(g, "Fury")
+    fury.damage, fury.deaths = 31, 1
+    assert(Scoreboard:ComputeMVPName({players = g}) == "Fury")
 end)
 
 test("players without a specID fall back to class, then role, weights", function()
