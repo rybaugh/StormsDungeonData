@@ -3,103 +3,101 @@
 --
 -- MVP uses balanced_roles: role-weighted scoring with per-spec weights.
 -- Weights are looked up by specID first, then class token, then role fallback.
--- Non-manually-tuned specs are normalized at score time so total coefficient size does not
--- create a higher MVP ceiling by itself.
--- Interrupt weights use utility buckets instead of rewarding longer cooldowns:
---   12s premium kicks ~= 0.60, standard 15s kicks ~= 0.55, 24s ranged kicks ~= 0.45,
---   long-CD/special-case stops ~= 0.35.
--- Healers keep int = 0.00 because kick opportunities are scarce for healer roles.
--- A heal-share dampener (HEALER_HEAL_DAMPENER = 0.30) corrects for concentration asymmetry:
---   1 healer captures ~85-90% of group healing while each DPS captures only ~20-30% of damage.
---   Without dampening, healing contribution alone scores significantly higher than any DPS's damage.
--- Disp weights reflect each spec's dispel capability and expectation in M+.
+-- The weights are calibrated from Warcraft Logs top runs, so each player is judged against their
+-- own spec's typical shares and the score needs no normalization, healer dampener or tank boost.
 local MPT = StormsDungeonData
 local Scoreboard = {}
 MPT.Scoreboard = Scoreboard
 
 -- Per-spec weights keyed by specID. { dmg, heal, int, disp }
--- dmg + heal always sums to 1.0 (normalized from raw ratios for fairness across specs).
+-- Calibrated from 2,539 Midnight Season 2 top logs (WCL zone 55, 2026-10-22): each weight is the
+-- role's priority for that stat divided by the spec's average share of it in top runs, so a player
+-- matching their spec's top-log profile scores ~1.0. Weights are used as-is (no normalization).
+-- A stat the spec averages under 3% of (kicks, dispels) gets 0. Tank rows include a 0.942 factor.
+-- Rogues get 0 for dispels too: their only "dispels" are Cloak of Shadows self-cleanses and Shiv
+-- enrage removals, which the meter can't tell apart from party dispels. Their other three weights are
+-- scaled by 1 / (1 - 0.0503), the DPS dispel priority, so a Rogue at their norm still scores ~1.0.
+-- Every row also carries a per-spec factor (0.96-1.07) that evens out MVP rates across specs.
+-- Keep 3 decimals: a 1% change in one spec's scores moves its MVP rate by up to 10 points.
 -- specID reference: https://warcraft.wiki.gg/wiki/SpecializationID
 local SPEC_MVP_WEIGHTS = {
-    -- Death Knight (no dispel)
-    [250] = { 0.67, 0.33, 0.40, 0.00 }, -- Blood (tank)
-    [251] = { 0.92, 0.08, 0.55, 0.00 }, -- Frost (DPS)
-    [252] = { 0.92, 0.08, 0.55, 0.00 }, -- Unholy (DPS)
-    -- Demon Hunter (no dispel)
-    [577]  = { 0.90, 0.10, 0.55, 0.00 }, -- Havoc (DPS)      – 15s Disrupt
-    [581]  = { 0.80, 0.20, 0.40, 0.00 }, -- Vengeance (tank)
-    [1480] = { 0.90, 0.10, 0.55, 0.00 }, -- Devourer (DPS)   – interrupt CD assumed 15s
+    -- Death Knight
+    [250]  = { 2.756, 0.230, 1.096, 0.000 }, -- Blood (tank)
+    [251]  = { 2.860, 0.501, 0.650, 0.000 }, -- Frost (dps)
+    [252]  = { 2.699, 0.680, 0.674, 0.000 }, -- Unholy (dps)
+    -- Demon Hunter
+    [577]  = { 3.191, 0.393, 0.668, 0.845 }, -- Havoc (dps)
+    [581]  = { 3.051, 0.331, 1.399, 0.000 }, -- Vengeance (tank)
+    [1480] = { 3.003, 0.504, 0.744, 0.000 }, -- Devourer (dps)
     -- Druid
-    [102] = { 0.90, 0.10, 0.35, 0.05 }, -- Balance (DPS)      – Solar Beam 60s; Remove Corruption
-    [103] = { 0.90, 0.10, 0.55, 0.05 }, -- Feral (DPS)        – Skull Bash 15s; Remove Corruption
-    [104] = { 0.80, 0.20, 0.40, 0.10 }, -- Guardian (tank)    – Remove Corruption
-    [105] = { 0.28, 0.72, 0.00, 0.08 }, -- Restoration (heal) – Nature's Cure
+    [102]  = { 2.892, 1.267, 2.886, 0.240 }, -- Balance (dps)
+    [103]  = { 2.652, 0.569, 0.776, 0.195 }, -- Feral (dps)
+    [104]  = { 3.152, 0.303, 1.427, 0.515 }, -- Guardian (tank)
+    [105]  = { 1.474, 1.377, 0.000, 0.257 }, -- Restoration (healer)
     -- Evoker
-    [1467] = { 0.90, 0.10, 0.65, 0.00 }, -- Devastation (DPS)    – Quell 40s; no dispel
-    [1468] = { 0.28, 0.72, 0.00, 0.08 }, -- Preservation (heal)  – Cauterize Magic
-    [1473] = { 1.25, 0.10, 0.65, 0.00 }, -- Augmentation (DPS)   – Quell 40s; no dispel
-    -- Hunter (no dispel)
-    [253] = { 0.90, 0.10, 0.45, 0.00 }, -- Beast Mastery (DPS)  – Counter Shot 24s
-    [254] = { 0.90, 0.10, 0.45, 0.00 }, -- Marksmanship (DPS)
-    [255] = { 0.90, 0.10, 0.55, 0.00 }, -- Survival (DPS)       – Muzzle 15s
-    -- Mage (Remove Curse – single type)
-    [62] = { 0.90, 0.10, 0.45, 0.05 }, -- Arcane (DPS) – Counterspell 24s; Remove Curse
-    [63] = { 0.90, 0.10, 0.45, 0.05 }, -- Fire (DPS)
-    [64] = { 0.90, 0.10, 0.45, 0.05 }, -- Frost (DPS)
+    [1467] = { 2.813, 1.102, 1.116, 0.243 }, -- Devastation (dps)
+    [1468] = { 1.087, 1.335, 0.000, 0.253 }, -- Preservation (healer)
+    [1473] = { 2.912, 0.601, 0.866, 0.171 }, -- Augmentation (dps)
+    -- Hunter
+    [253]  = { 2.667, 1.458, 1.238, 0.257 }, -- Beast Mastery (dps)
+    [254]  = { 2.906, 1.158, 1.243, 0.271 }, -- Marksmanship (dps)
+    [255]  = { 2.751, 0.945, 0.896, 0.262 }, -- Survival (dps)
+    -- Mage
+    [62]   = { 2.758, 1.099, 0.932, 0.498 }, -- Arcane (dps)
+    [63]   = { 2.769, 1.064, 0.909, 0.616 }, -- Fire (dps)
+    [64]   = { 2.779, 0.757, 0.944, 0.668 }, -- Frost (dps)
     -- Monk
-    [268] = { 0.85, 0.15, 0.40, 0.00 }, -- Brewmaster (tank)   – no dispel
-    [269] = { 0.90, 0.10, 0.55, 0.00 }, -- Windwalker (DPS)    – no dispel
-    [270] = { 0.28, 0.72, 0.00, 0.08 }, -- Mistweaver (heal)   – Detox
+    [268]  = { 3.065, 0.232, 1.640, 0.759 }, -- Brewmaster (tank)
+    [269]  = { 2.657, 1.199, 0.918, 0.388 }, -- Windwalker (dps)
+    [270]  = { 1.419, 1.265, 0.000, 0.290 }, -- Mistweaver (healer)
     -- Paladin
-    [65] = { 0.28, 0.72, 0.00, 0.08 }, -- Holy (heal)         – Cleanse
-    [66] = { 0.80, 0.20, 0.35, 0.10 }, -- Protection (tank)   – Avenger's Shield / Rebuke
-    [70] = { 0.90, 0.10, 0.55, 0.05 }, -- Retribution (DPS)   – Cleanse Toxins
+    [65]   = { 1.446, 1.468, 0.000, 0.297 }, -- Holy (healer)
+    [66]   = { 2.913, 0.330, 0.723, 0.781 }, -- Protection (tank)
+    [70]   = { 2.650, 0.747, 0.792, 0.426 }, -- Retribution (dps)
     -- Priest
-    [256] = { 0.28, 0.72, 0.00, 0.08 }, -- Discipline (heal) – Dispel Magic + Mass Dispel
-    [257] = { 0.28, 0.72, 0.00, 0.08 }, -- Holy (heal)       – Dispel Magic + Mass Dispel
-    [258] = { 0.90, 0.10, 0.35, 0.05 }, -- Shadow (DPS)      – Silence / Mass Dispel
-    -- Rogue (no dispel)
-    [259] = { 0.90, 0.10, 0.55, 0.00 }, -- Assassination
-    [260] = { 0.90, 0.10, 0.55, 0.00 }, -- Outlaw
-    [261] = { 0.90, 0.10, 0.55, 0.00 }, -- Subtlety
+    [256]  = { 1.490, 1.349, 0.000, 0.323 }, -- Discipline (healer)
+    [257]  = { 1.495, 1.400, 0.000, 0.314 }, -- Holy (healer)
+    [258]  = { 2.990, 0.397, 1.659, 0.459 }, -- Shadow (dps)
+    -- Rogue
+    [259]  = { 2.769, 0.783, 0.945, 0.000 }, -- Assassination (dps)
+    [260]  = { 2.945, 0.927, 0.806, 0.000 }, -- Outlaw (dps)
+    [261]  = { 2.568, 0.736, 0.926, 0.000 }, -- Subtlety (dps)
     -- Shaman
-    [262] = { 0.90, 0.15, 0.60, 0.05 }, -- Elemental (DPS)    – Wind Shear 12s; Purge (enemy buffs)
-    [263] = { 0.90, 0.15, 0.60, 0.05 }, -- Enhancement (DPS)  – Wind Shear 12s; Purge
-    [264] = { 0.28, 0.72, 0.00, 0.08 }, -- Restoration (heal) – Cleanse Spirit + Purge
-    -- Warlock (Singe Magic via pet – very limited)
-    [265] = { 0.90, 0.10, 0.55, 0.00 }, -- Affliction
-    [266] = { 0.90, 0.10, 0.55, 0.00 }, -- Demonology
-    [267] = { 0.90, 0.10, 0.55, 0.00 }, -- Destruction
-    -- Warrior (no dispel)
-    [71] = { 0.90, 0.10, 0.55, 0.00 }, -- Arms
-    [72] = { 0.90, 0.10, 0.55, 0.00 }, -- Fury
-    [73] = { 0.80, 0.20, 0.40, 0.00 }, -- Protection
+    [262]  = { 2.813, 1.467, 0.519, 0.234 }, -- Elemental (dps)
+    [263]  = { 2.794, 1.509, 0.573, 0.271 }, -- Enhancement (dps)
+    [264]  = { 1.414, 1.433, 0.523, 0.271 }, -- Restoration (healer)
+    -- Warlock
+    [265]  = { 2.617, 0.413, 1.004, 0.829 }, -- Affliction (dps)
+    [266]  = { 2.500, 0.595, 1.184, 0.707 }, -- Demonology (dps)
+    [267]  = { 2.754, 0.477, 1.189, 0.871 }, -- Destruction (dps)
+    -- Warrior
+    [71]   = { 2.969, 0.667, 0.643, 0.000 }, -- Arms (dps)
+    [72]   = { 2.890, 0.711, 0.637, 0.000 }, -- Fury (dps)
+    [73]   = { 3.184, 0.440, 1.369, 0.000 }, -- Protection (tank)
 }
 
--- Per-class fallback weights when specID is unavailable. { dmg, heal, int, disp }
--- dmg + heal sums to 1.0 to match spec table fairness constraint.
+-- Per-class fallback when specID is unavailable: mean of that class's specs in the role.
 local CLASS_MVP_WEIGHTS = {
-    DEATHKNIGHT  = { TANK = { 0.82, 0.18, 0.40, 0.00 }, HEALER = nil,                   DAMAGER = { 0.92, 0.08, 0.55, 0.00 } },
-    DEMONHUNTER  = { TANK = { 0.80, 0.20, 0.40, 0.00 }, HEALER = nil,                   DAMAGER = { 0.90, 0.10, 0.55, 0.00 } },
-    DRUID        = { TANK = { 0.80, 0.20, 0.40, 0.10 }, HEALER = { 0.28, 0.72, 0.00, 0.08 }, DAMAGER = { 0.90, 0.10, 0.45, 0.05 } },
-    EVOKER       = { TANK = nil,                         HEALER = { 0.28, 0.72, 0.00, 0.08 }, DAMAGER = { 0.90, 0.10, 0.65, 0.00 } },
-    HUNTER       = { TANK = nil,                         HEALER = nil,                   DAMAGER = { 0.90, 0.10, 0.45, 0.00 } },
-    MAGE         = { TANK = nil,                         HEALER = nil,                   DAMAGER = { 0.90, 0.10, 0.45, 0.05 } },
-    MONK         = { TANK = { 0.80, 0.20, 0.40, 0.00 }, HEALER = { 0.28, 0.72, 0.00, 0.08 }, DAMAGER = { 0.90, 0.10, 0.55, 0.00 } },
-    PALADIN      = { TANK = { 0.80, 0.20, 0.35, 0.10 }, HEALER = { 0.28, 0.72, 0.00, 0.08 }, DAMAGER = { 0.90, 0.10, 0.55, 0.05 } },
-    PRIEST       = { TANK = nil,                         HEALER = { 0.28, 0.72, 0.00, 0.08 }, DAMAGER = { 0.90, 0.10, 0.35, 0.05 } },
-    ROGUE        = { TANK = nil,                         HEALER = nil,                   DAMAGER = { 0.90, 0.10, 0.55, 0.00 } },
-    SHAMAN       = { TANK = nil,                         HEALER = { 0.28, 0.72, 0.00, 0.08 }, DAMAGER = { 0.90, 0.15, 0.60, 0.05 } },
-    WARLOCK      = { TANK = nil,                         HEALER = nil,                   DAMAGER = { 0.90, 0.10, 0.55, 0.00 } },
-    WARRIOR      = { TANK = { 0.80, 0.20, 0.40, 0.00 }, HEALER = nil,                   DAMAGER = { 0.90, 0.10, 0.55, 0.00 } },
+    DEATHKNIGHT  = { TANK = { 2.756, 0.230, 1.096, 0.000 }, HEALER = nil, DAMAGER = { 2.779, 0.591, 0.662, 0.000 } },
+    DEMONHUNTER  = { TANK = { 3.051, 0.331, 1.399, 0.000 }, HEALER = nil, DAMAGER = { 3.097, 0.449, 0.706, 0.422 } },
+    DRUID        = { TANK = { 3.152, 0.303, 1.427, 0.515 }, HEALER = { 1.474, 1.377, 0.000, 0.257 }, DAMAGER = { 2.772, 0.918, 1.831, 0.217 } },
+    EVOKER       = { TANK = nil, HEALER = { 1.087, 1.335, 0.000, 0.253 }, DAMAGER = { 2.862, 0.852, 0.991, 0.207 } },
+    HUNTER       = { TANK = nil, HEALER = nil, DAMAGER = { 2.775, 1.187, 1.126, 0.263 } },
+    MAGE         = { TANK = nil, HEALER = nil, DAMAGER = { 2.769, 0.973, 0.928, 0.594 } },
+    MONK         = { TANK = { 3.065, 0.232, 1.640, 0.759 }, HEALER = { 1.419, 1.265, 0.000, 0.290 }, DAMAGER = { 2.657, 1.199, 0.918, 0.388 } },
+    PALADIN      = { TANK = { 2.913, 0.330, 0.723, 0.781 }, HEALER = { 1.446, 1.468, 0.000, 0.297 }, DAMAGER = { 2.650, 0.747, 0.792, 0.426 } },
+    PRIEST       = { TANK = nil, HEALER = { 1.493, 1.374, 0.000, 0.319 }, DAMAGER = { 2.990, 0.397, 1.659, 0.459 } },
+    ROGUE        = { TANK = nil, HEALER = nil, DAMAGER = { 2.761, 0.815, 0.892, 0.000 } },
+    SHAMAN       = { TANK = nil, HEALER = { 1.414, 1.433, 0.523, 0.271 }, DAMAGER = { 2.804, 1.488, 0.546, 0.253 } },
+    WARLOCK      = { TANK = nil, HEALER = nil, DAMAGER = { 2.624, 0.495, 1.126, 0.802 } },
+    WARRIOR      = { TANK = { 3.184, 0.440, 1.369, 0.000 }, HEALER = nil, DAMAGER = { 2.929, 0.689, 0.640, 0.000 } },
 }
 
--- Role-only fallback weights (no class/spec data available). { dmg, heal, int, disp }
--- dmg + heal sums to 1.0 to match spec table fairness constraint.
+-- Role-only fallback: mean of every spec in the role.
 local ROLE_MVP_WEIGHTS = {
-    HEALER  = { 0.28, 0.72, 0.00, 0.08 },
-    TANK    = { 0.80, 0.20, 0.40, 0.05 },
-    DAMAGER = { 0.90, 0.10, 0.55, 0.05 },
+    HEALER  = { 1.404, 1.375, 0.075, 0.286 },
+    TANK    = { 3.020, 0.311, 1.276, 0.343 },
+    DAMAGER = { 2.799, 0.842, 0.975, 0.313 },
 }
 
 local function GetMVPWeights(role, specID, class)
@@ -122,48 +120,15 @@ local function GetMVPWeights(role, specID, class)
     return w[1], w[2], w[3], w[4]
 end
 
--- Healing concentration correction factor: aligns healing contribution scale with
--- damage contribution scale so healers compete fairly for MVP.
-local HEALER_HEAL_DAMPENER = 0.42
-
-local function ShouldNormalizeMVPWeights(role, specID)
-    local specID_n = tonumber(specID)
-    -- Only Augmentation Evoker (1473) gets the unnormalized 1.25 damage boost.
-    -- Devastation (1467) and Preservation (1468) follow standard normalization.
-    if specID_n == 1473 then
-        return false
-    end
-    return true
-end
-
-local function NormalizeMVPWeights(wDmg, wHeal, wInt, wDisp)
-    local total = (wDmg or 0) + (wHeal or 0) + (wInt or 0) + (wDisp or 0)
-    if total <= 0 then
-        return 0, 0, 0, 0
-    end
-    return (wDmg or 0) / total, (wHeal or 0) / total, (wInt or 0) / total, (wDisp or 0) / total
-end
-
 local function MVPScoreBalancedRoles(role, dmgShare, healShare, intShare, deaths, avoidableShare, specID, class, dispelShare)
     local d, h, i, ds = dmgShare or 0, healShare or 0, intShare or 0, dispelShare or 0
     deaths = deaths or 0
     avoidableShare = avoidableShare or 0
 
-    -- Dampen healing share for healers: corrects for 1-healer concentration vs 4-5 damage dealers
-    if role == "HEALER" then
-        h = h * HEALER_HEAL_DAMPENER
-    end
-
+    -- Weights already encode each spec's typical shares, so there is no normalization,
+    -- healer dampener or tank boost here.
     local wDmg, wHeal, wInt, wDisp = GetMVPWeights(role, specID, class)
-    if ShouldNormalizeMVPWeights(role, specID) then
-        wDmg, wHeal, wInt, wDisp = NormalizeMVPWeights(wDmg, wHeal, wInt, wDisp)
-    end
     local baseScore = (wDmg * d) + (wHeal * h) + (wInt * i) + (wDisp * ds)
-
-    -- Small flat boost for tanks: compensates for structurally lower damage/heal shares
-    if role == "TANK" then
-        baseScore = baseScore * 1.06
-    end
 
     -- Penalties: each death reduces score by 8%, avoidable damage scales score down proportionally
     local avoidableMultiplier = math.max(0.70, 1 - (avoidableShare * 0.25))
