@@ -1148,6 +1148,19 @@ local function GetRunHistoryKey(run)
     return string.format("%d_%d_%d_%d", mapID, level, durationSec, completionTs)
 end
 
+-- Drop CurrentRunData that belongs to an abandoned key. FinalizeRun saves whatever sits in
+-- CurrentRunData, so leftovers would record the next finished key as an abandon, and abandons
+-- never open the scoreboard.
+local function DiscardAbandonedRunData(context)
+    local run = MPT.CurrentRunData
+    if not run or run.abandonReason ~= "abandon" then
+        return
+    end
+    L("WARN", "Discarding leftover abandon data for " .. tostring(run.dungeonName) .. " +" .. tostring(run.keystoneLevel) .. " (" .. tostring(context) .. ")")
+    RecordFlow("ABANDON_DATA_DISCARDED", tostring(context))
+    MPT.CurrentRunData = nil
+end
+
 function Events:StopCriteriaCompletionTracker()
     if self.criteriaCompletionTracker then
         self.criteriaCompletionTracker:Cancel()
@@ -1197,6 +1210,8 @@ function Events:StartCriteriaCompletionTracker(intervalSeconds)
             L("INFO", "CompletionPoller tick #" .. tickCount .. ": valid completion info (mapID=" .. tostring(info.mapChallengeModeID) .. " level=" .. tostring(info.level) .. " time=" .. tostring(info.time) .. "ms) - saving in 5s")
             Events:StopCriteriaCompletionTracker()
             C_Timer.After(5, function()
+                -- The client says this key was finished, so abandon data can only be a leftover.
+                DiscardAbandonedRunData("completion_info_poll")
                 if not MPT.CurrentRunData or not MPT.CurrentRunData.saved then
                     if MPT.Events and MPT.Events.FinalizeRun then
                         MPT.Events:FinalizeRun("completion_info_poll")
@@ -2144,6 +2159,8 @@ function Events:OnEvent(event, ...)
             MPT.RunSavedAt = nil
             MPT.RunJustSaved = nil  -- new key started; cleared here and only here
             MPT._pendingCombatEndSave = nil  -- clear any deferred save from previous run
+            MPT.KeyWasAbandoned = nil
+            DiscardAbandonedRunData("challenge_mode_start")
             MPT.LastSavedRunFingerprint = nil
 
             -- Reporter election: reset and announce presence for the new key
@@ -2537,7 +2554,10 @@ function Events:OnPlayerEnteringWorld()
 
         -- Only auto-save on exit if the key was explicitly abandoned via surrender vote.
         -- Completed runs are saved by the boss/forces criteria tracker (EvaluateRunCompletionCriteria).
-        if MPT.KeyWasAbandoned and MPT.InMythicPlus and (not MPT.CurrentRunData or not MPT.CurrentRunData.saved) then
+        -- RunJustSaved means the vote handler already saved it; building the data again here would
+        -- leave it in CurrentRunData, because FinalizeRun refuses a second save.
+        if MPT.KeyWasAbandoned and MPT.InMythicPlus and not MPT.RunJustSaved
+            and (not MPT.CurrentRunData or not MPT.CurrentRunData.saved) then
             if self:BuildRunDataForAbandon() then
                 L("INFO", "Exit: abandoned key - FinalizeRun(abandon)")
                 self:FinalizeRun("abandon")
